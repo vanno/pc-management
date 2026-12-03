@@ -291,6 +291,24 @@ function Test-Notifications([bool]$Actif, $Avant) {
     Add-Comptes 'Notifications' $etats 'aucun compte sur le poste, rien n''a été réglé' $Actif
 }
 
+# Teams, Slack, Discord, WhatsApp (agent/maj.ps1) : lancement bloqué par
+# Image File Execution Options et aucun ouvert pendant le mode, rendus après.
+$cleIfeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+function Test-Applis([bool]$Actif, $Avant) {
+    if (-not $Avant.applis) { if ($Actif) { Add-Point 'Applis de discussion' $false 'pas bloquées : relancer le mode événement' }; return }
+    $ko = @()
+    foreach ($p in @($Avant.applis.PSObject.Properties)) {
+        $v = Get-Valeur "$cleIfeo\$($p.Name).exe" 'Debugger'
+        if ($Actif -and $v -ne 'systray.exe') { $ko += "$($p.Name) pas bloqué" }
+        elseif (-not $Actif -and -not (Test-Egal $v $p.Value)) { $ko += "$($p.Name) encore bloqué" }
+    }
+    $ouvertes = @(Get-Process -Name @($Avant.applis.PSObject.Properties.Name) -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
+    if ($Actif -and $ouvertes.Count) { $ko += "encore ouvert : $($ouvertes -join ', ')" }
+    if ($ko.Count) { Add-Point 'Applis de discussion' $false ($ko -join ', ') }
+    elseif ($Actif) { Add-Point 'Applis de discussion' $true 'Teams, Slack, Discord et WhatsApp fermés et bloqués' }
+    else { Add-Point 'Applis de discussion' $true 'permises de nouveau, rouvertes à la prochaine session' }
+}
+
 function Test-Conseils([bool]$Actif, $Avant) {
     $etats = foreach ($sid in (Get-Ruches $Avant.conseils)) {
         $ko = Invoke-Ruche $sid {
@@ -359,7 +377,7 @@ function Test-Evenement([bool]$Actif, $Demande) {
         switch ($partie) {
             'windows_update' { Test-WindowsUpdate $Actif $avant; Test-ServicesMaj $Actif $avant }
             'veille' { Test-Veille $Actif $avant }
-            'notifications' { Test-Notifications $Actif $avant }
+            'notifications' { Test-Notifications $Actif $avant; Test-Applis $Actif $avant }
             'conseils' { Test-Conseils $Actif $avant }
             'fond' { Test-Fond $Actif }
         }

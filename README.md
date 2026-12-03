@@ -344,7 +344,12 @@ compressé (gzip puis base64) comme les autres scripts.
   veille et extinction d'écran à 0 sur secteur et batterie,
   notifications coupées (`ToastEnabled` et `NOC_GLOBAL_SETTING_TOASTS_ENABLED`
   de tous les comptes du poste, session ouverte ou non : la ruche
-  `NTUSER.DAT` d'un compte sans session est chargée le temps du réglage),
+  `NTUSER.DAT` d'un compte sans session est chargée le temps du réglage,
+  alertes de bureau d'Outlook coupées, Teams, Slack, Discord et WhatsApp
+  fermés et bloqués par `Image File Execution Options` (`Debugger` =
+  `systray.exe`) car leurs fenêtres passent par-dessus le diaporama ; la tâche
+  `PointeNoire-Evenement` les referme aussi à chaque ouverture de session ;
+  au retour, rouverts à la session suivante),
   conseils et suggestions de Windows coupés
   (`ContentDeliveryManager`, écran « Tirez le meilleur parti de Windows »).
   Chaque partie (`windows_update`, `veille`, `notifications`, `conseils`)
@@ -437,6 +442,7 @@ partie (`nom`, `ok`, `constat`), que la tâche AVDiagram garde dans `controle` :
 | Services de mise à jour | `wuauserv`, `UsoSvc`, `InstallService` désactivés (`Start` = 4) et arrêtés, tâche `PointeNoire-Evenement` présente ; au retour, `Start` d'avant |
 | Veille | `powercfg /q` du plan actif, et une stratégie de groupe qui imposerait une durée (`Policies\Microsoft\Power\PowerSettings`) |
 | Notifications | le registre de chaque compte, puis Windows lui-même dans chaque session ouverte (`ToastNotificationManager`, réglage `DisabledForUser`) |
+| Applis de discussion | `Debugger` de Teams, Slack, Discord et WhatsApp à `systray.exe` et aucun ouvert ; au retour, la valeur d'avant |
 | Conseils Windows | le registre de chaque compte |
 | Écran « Mode événement » | la tâche PointeNoire-Fond relancée, le bilan de chaque session (`noir`) |
 | Nettoyage | plan actif, services (désactivés et arrêtés), tâches, réglages, applications encore installées |
