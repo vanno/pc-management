@@ -517,6 +517,33 @@ class CheckTests(unittest.TestCase):
         controle = pilot.CONTROL_SCRIPT.read_text(encoding="utf-8") if hasattr(pilot, "CONTROL_SCRIPT") else (pilot.AGENT_SCRIPT.parent / "controle.ps1").read_text(encoding="utf-8")
         self.assertIn("Test-ServicesMaj $Actif $avant", controle)
 
+    def test_event_mode_closes_chat_apps(self):
+        # PN15, 03/12 : Teams affichait ses fenêtres par-dessus le diaporama,
+        # notifications Windows coupées ou non.
+        import re
+        maj = pilot.UPDATES_SCRIPT.read_text(encoding="utf-8")
+        pilote = pilot.AGENT_SCRIPT.read_text(encoding="utf-8")
+        controle = pilot.CHECK_SCRIPT.read_text(encoding="utf-8")
+        applis = re.search(r"\$applisDirect = @\(([^)]*)\)", maj).group(1)
+        self.assertIn("ms-teams", applis)
+        garde = maj.split("$scriptGarde = @'", 1)[1].split("'@", 1)[0]
+        self.assertIn(f"Get-Process -Name {applis}", garde)
+        # La garde se relance à chaque ouverture de session et ne recoupe les
+        # services que si Windows Update est dans le mode.
+        self.assertIn("-AtLogOn", maj.split("function Register-Garde", 1)[1].split("\nfunction ", 1)[0])
+        self.assertIn("-contains 'windows_update'", garde)
+        notif = pilote.split("'notifications' {", 1)[1].split("'conseils' {", 1)[0]
+        self.assertIn("Stop-Applis $Avant", notif)
+        retour = pilote.split("function Reset-Partie", 1)[1].split("'conseils' {", 1)[0]
+        self.assertIn("Start-Applis $Avant", retour)
+        self.assertIn("NewmailDesktopAlerts", retour)
+        self.assertIn("NewmailDesktopAlerts", maj.split("function Set-Notifications", 1)[1].split("\nfunction ", 1)[0])
+        # Un mode posé avant cette version : la relance ferme les applis.
+        self.assertIn("-not $etat.applis", maj.split("function Add-Complement", 1)[1])
+        # La garde reste tant qu'une des deux parties reste active.
+        self.assertIn("partiesRestantes", pilote.split("function Disable-Evenement", 1)[1])
+        self.assertIn("Test-Applis $Actif $avant", controle)
+
     def test_event_mode_sets_every_account_even_without_a_session(self):
         # PN15, 24/11 : mode posé PC verrouillé, « notifications coupées pour
         # 0 compte(s) », et les notifications revenaient à l'ouverture de session.

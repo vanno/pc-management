@@ -164,9 +164,9 @@ function Set-Partie([string]$Partie, $Avant, [int]$Jours) {
             'veille coupée'
         }
         'notifications' {
-            $Avant.toasts = [ordered]@{}; $Avant.global = [ordered]@{}
+            $Avant.toasts = [ordered]@{}; $Avant.global = [ordered]@{}; $Avant.outlook = [ordered]@{}
             foreach ($sid in @(Get-Comptes)) { Set-Notifications $Avant $sid }
-            "notifications coupées pour $($Avant.toasts.Count) compte(s)"
+            "notifications coupées pour $($Avant.toasts.Count) compte(s), $(Stop-Applis $Avant)"
         }
         'conseils' {
             $Avant.conseils = [ordered]@{}
@@ -205,10 +205,12 @@ function Reset-Partie([string]$Partie, $Avant) {
                     param($h)
                     Set-Valeur "$h\$cleToast" 'ToastEnabled' $p.Value 'DWord'
                     if ($Avant.global) { Set-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' $Avant.global.($p.Name) 'DWord' }
+                    if ($Avant.outlook -and @($Avant.outlook.PSObject.Properties.Name) -contains $p.Name) { Set-Valeur "$h\$cleOutlook" 'NewmailDesktopAlerts' $Avant.outlook.($p.Name) 'DWord' }
                     1
                 })
             }
-            "notifications rendues pour $n compte(s)"
+            $applis = Start-Applis $Avant
+            "notifications rendues pour $n compte(s)$(if ($applis) { ", $applis" })"
         }
         'conseils' {
             $n = 0
@@ -262,7 +264,7 @@ function Enable-Evenement([int]$Jours, $Demande) {
     if (-not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | Out-Null }
     $faits = @()
     foreach ($partie in $nouvelles) {
-        $avant = [ordered]@{ wu = $null; au = $null; services = $null; veille = $null; toasts = $null; global = $null; conseils = $null; fond = $null }
+        $avant = [ordered]@{ wu = $null; au = $null; services = $null; veille = $null; toasts = $null; global = $null; outlook = $null; applis = $null; conseils = $null; fond = $null }
         $texte = Set-Partie $partie $avant $Jours
         foreach ($k in @($avant.Keys)) { if ($null -ne $avant[$k]) { $etat | Add-Member -NotePropertyName $k -NotePropertyValue $avant[$k] -Force } }
         $etat.parties = @(@($etat.parties) + $partie)
@@ -278,6 +280,7 @@ function Disable-Evenement($Demande) {
     $etat = Read-Evenement
     if (-not $etat) { $result.ok = $true; $result.detail = 'mode événement déjà inactif'; return }
     $demandees = @(Get-Parties $Demande)
+    $script:partiesRestantes = @(@($etat.parties) | Where-Object { $demandees -notcontains $_ })
     $faits = @()
     foreach ($partie in @($etat.parties)) {
         if ($demandees -contains $partie) { $faits += Reset-Partie $partie $etat }
