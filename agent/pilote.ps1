@@ -199,6 +199,8 @@ function Reset-Partie([string]$Partie, $Avant) {
             'veille rendue'
         }
         'notifications' {
+            # Le compte des ruches rendues : 0 += @(…) échoue en PowerShell
+            # (op_Addition sur Object[], PN15, 03/12), d'où .Count.
             $n = 0
             foreach ($p in @($Avant.toasts.PSObject.Properties)) {
                 $n += @(Invoke-Ruche $p.Name {
@@ -207,7 +209,7 @@ function Reset-Partie([string]$Partie, $Avant) {
                     if ($Avant.global) { Set-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' $Avant.global.($p.Name) 'DWord' }
                     if ($Avant.outlook -and @($Avant.outlook.PSObject.Properties.Name) -contains $p.Name) { Set-Valeur "$h\$cleOutlook" 'NewmailDesktopAlerts' $Avant.outlook.($p.Name) 'DWord' }
                     1
-                })
+                }).Count
             }
             $applis = Start-Applis $Avant
             "notifications rendues pour $n compte(s)$(if ($applis) { ", $applis" })"
@@ -220,7 +222,7 @@ function Reset-Partie([string]$Partie, $Avant) {
                     foreach ($v in $valeursConseils) { Set-Valeur "$h\$cleCdm" $v $p.Value.$v 'DWord' }
                     Set-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled' $p.Value.scoobe 'DWord'
                     1
-                })
+                }).Count
             }
             "conseils Windows rendus pour $n compte(s)"
         }

@@ -544,6 +544,15 @@ class CheckTests(unittest.TestCase):
         self.assertIn("partiesRestantes", pilote.split("function Disable-Evenement", 1)[1])
         self.assertIn("Test-Applis $Actif $avant", controle)
 
+    def test_event_mode_counts_restored_hives_without_adding_an_array(self):
+        # PN15, 03/12 : « [System.Object[]] ne contient pas de méthode nommée
+        # op_Addition » au retour : $n = 0 puis $n += @(Invoke-Ruche …).
+        import re
+        retour = pilot.AGENT_SCRIPT.read_text(encoding="utf-8").split("function Reset-Partie", 1)[1].split("\nfunction ", 1)[0]
+        ajouts = re.findall(r"\$n \+= @\(Invoke-Ruche[\s\S]*?\n                \}\)(\.Count)?\n", retour)
+        self.assertEqual(len(ajouts), 2)
+        self.assertEqual(ajouts, [".Count", ".Count"])
+
     def test_event_mode_sets_every_account_even_without_a_session(self):
         # PN15, 24/11 : mode posé PC verrouillé, « notifications coupées pour
         # 0 compte(s) », et les notifications revenaient à l'ouverture de session.
