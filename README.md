@@ -343,15 +343,18 @@ compressé (gzip puis base64) comme les autres scripts.
   cette op seulement ; un mode posé avant arrête les services à la relance),
   veille et extinction d'écran à 0 sur secteur et batterie,
   notifications coupées (`ToastEnabled` et `NOC_GLOBAL_SETTING_TOASTS_ENABLED`
-  des comptes ouverts), conseils et suggestions de Windows coupés
+  de tous les comptes du poste, session ouverte ou non : la ruche
+  `NTUSER.DAT` d'un compte sans session est chargée le temps du réglage),
+  conseils et suggestions de Windows coupés
   (`ContentDeliveryManager`, écran « Tirez le meilleur parti de Windows »).
   Chaque partie (`windows_update`, `veille`, `notifications`, `conseils`)
   s'applique ou se rend seule avec le paramètre `parties` ; sans lui, les
   quatre. Les réglages d'avant sont gardés partie par partie dans
   `C:\ProgramData\PointeNoire\mode-evenement.json` et remis par « Fin du
   mode événement ». Le fichier disparaît quand plus aucune partie n'est
-  active. Installer les logiciels est refusé tant qu'il existe. Seuls les
-  comptes ouverts au moment de la commande sont touchés.
+  active. Installer les logiciels est refusé tant qu'il existe. Relancer un
+  mode déjà actif prolonge la pause de Windows Update et règle les comptes
+  qui ne l'étaient pas encore.
 - Fond d'état (`agent/fond.ps1`, posé par `agent/fond-pose.ps1`) : sur
   l'écran principal, la référence, les cartes (IP, profil, débit), le mode
   événement partie par partie, le nettoyage, la sonde et les cinq dernières
