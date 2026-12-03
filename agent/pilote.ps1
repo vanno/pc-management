@@ -116,10 +116,8 @@ function Set-Veille([string]$Sous, [string]$Reglage, [long]$Ac, [long]$Dc) {
     & powercfg.exe /setdcvalueindex SCHEME_CURRENT $Sous $Reglage $Dc | Out-Null
 }
 
-# Les comptes ouverts sur le poste : leur ruche est chargée sous HKEY_USERS.
-function Get-Comptes {
-    @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { $_.PSChildName })
-}
+# Les comptes et leur ruche (Get-Comptes, Invoke-Ruche, Set-Notifications,
+# Set-Conseils) : agent/maj.ps1, envoyé devant ce script pour le mode événement.
 
 $toutesParties = @('windows_update', 'veille', 'notifications', 'conseils', 'fond')
 $cleToast = 'Software\Microsoft\Windows\CurrentVersion\PushNotifications'
@@ -167,27 +165,13 @@ function Set-Partie([string]$Partie, $Avant, [int]$Jours) {
         }
         'notifications' {
             $Avant.toasts = [ordered]@{}; $Avant.global = [ordered]@{}
-            $comptes = @(Get-Comptes)
-            foreach ($sid in $comptes) {
-                $h = "Registry::HKEY_USERS\$sid"
-                $Avant.toasts[$sid] = Get-Valeur "$h\$cleToast" 'ToastEnabled'
-                $Avant.global[$sid] = Get-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'
-                Set-Valeur "$h\$cleToast" 'ToastEnabled' 0 'DWord'
-                Set-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' 0 'DWord'
-            }
-            "notifications coupées pour $($comptes.Count) compte(s)"
+            foreach ($sid in @(Get-Comptes)) { Set-Notifications $Avant $sid }
+            "notifications coupées pour $($Avant.toasts.Count) compte(s)"
         }
         'conseils' {
             $Avant.conseils = [ordered]@{}
-            $comptes = @(Get-Comptes)
-            foreach ($sid in $comptes) {
-                $h = "Registry::HKEY_USERS\$sid"
-                $c = [ordered]@{ scoobe = (Get-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled') }
-                foreach ($n in $valeursConseils) { $c[$n] = Get-Valeur "$h\$cleCdm" $n; Set-Valeur "$h\$cleCdm" $n 0 'DWord' }
-                Set-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled' 0 'DWord'
-                $Avant.conseils[$sid] = $c
-            }
-            "conseils Windows coupés pour $($comptes.Count) compte(s)"
+            foreach ($sid in @(Get-Comptes)) { Set-Conseils $Avant $sid }
+            "conseils Windows coupés pour $($Avant.conseils.Count) compte(s)"
         }
         # Le fond d'état (fond.ps1) lit les parties actives : écran noir et
         # « MODE ÉVÉNEMENT ». Sans fond d'état, le relais le pose (fond_a_poser)
@@ -217,22 +201,24 @@ function Reset-Partie([string]$Partie, $Avant) {
         'notifications' {
             $n = 0
             foreach ($p in @($Avant.toasts.PSObject.Properties)) {
-                $h = "Registry::HKEY_USERS\$($p.Name)"
-                if (-not (Test-Path $h)) { continue }
-                Set-Valeur "$h\$cleToast" 'ToastEnabled' $p.Value 'DWord'
-                if ($Avant.global) { Set-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' $Avant.global.($p.Name) 'DWord' }
-                $n++
+                $n += @(Invoke-Ruche $p.Name {
+                    param($h)
+                    Set-Valeur "$h\$cleToast" 'ToastEnabled' $p.Value 'DWord'
+                    if ($Avant.global) { Set-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' $Avant.global.($p.Name) 'DWord' }
+                    1
+                })
             }
             "notifications rendues pour $n compte(s)"
         }
         'conseils' {
             $n = 0
             foreach ($p in @($Avant.conseils.PSObject.Properties)) {
-                $h = "Registry::HKEY_USERS\$($p.Name)"
-                if (-not (Test-Path $h)) { continue }
-                foreach ($v in $valeursConseils) { Set-Valeur "$h\$cleCdm" $v $p.Value.$v 'DWord' }
-                Set-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled' $p.Value.scoobe 'DWord'
-                $n++
+                $n += @(Invoke-Ruche $p.Name {
+                    param($h)
+                    foreach ($v in $valeursConseils) { Set-Valeur "$h\$cleCdm" $v $p.Value.$v 'DWord' }
+                    Set-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled' $p.Value.scoobe 'DWord'
+                    1
+                })
             }
             "conseils Windows rendus pour $n compte(s)"
         }
@@ -266,17 +252,11 @@ function Enable-Evenement([int]$Jours, $Demande) {
     $etat = Read-Evenement
     if (-not $etat) { $etat = [pscustomobject]@{ depuis = (Get-Date).ToString('o'); parties = @() } }
     $nouvelles = @(Get-Parties $Demande | Where-Object { @($etat.parties) -notcontains $_ })
-    # Un mode posé avant l'arrêt des services : il les arrête à la relance.
-    $complement = $null
-    if (@($etat.parties) -contains 'windows_update' -and -not $etat.services -and @(Get-Parties $Demande) -contains 'windows_update') {
-        $avant = [ordered]@{ services = $null }
-        $complement = Stop-ServicesMaj $avant
-        $etat | Add-Member -NotePropertyName services -NotePropertyValue $avant.services -Force
-        Write-Utf8 $fichierEvenement ($etat | ConvertTo-Json -Depth 6)
-    }
+    $complement = @(Add-Complement $etat @(Get-Parties $Demande) $Jours)
+    if ($complement.Count) { Write-Utf8 $fichierEvenement ($etat | ConvertTo-Json -Depth 6) }
     if (-not $nouvelles.Count) {
         $result.ok = $true
-        $result.detail = $(if ($complement) { "mode événement déjà actif : $complement" } else { 'mode événement déjà actif' })
+        $result.detail = $(if ($complement.Count) { "mode événement déjà actif : $($complement -join ', ')" } else { 'mode événement déjà actif' })
         return
     }
     if (-not (Test-Path $base)) { New-Item -ItemType Directory -Path $base -Force | Out-Null }

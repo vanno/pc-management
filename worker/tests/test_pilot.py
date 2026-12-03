@@ -512,9 +512,33 @@ class CheckTests(unittest.TestCase):
         retour = pilote.split("function Reset-Partie", 1)[1].split("'veille' {", 1)[0]
         self.assertIn("Start-ServicesMaj $Avant", retour)
         # Un mode posé avant cette version : la relance arrête les services.
-        self.assertIn("-not $etat.services", pilote.split("function Enable-Evenement", 1)[1])
+        self.assertIn("-not $etat.services", maj.split("function Add-Complement", 1)[1])
+        self.assertIn("Add-Complement $etat", pilote.split("function Enable-Evenement", 1)[1])
         controle = pilot.CONTROL_SCRIPT.read_text(encoding="utf-8") if hasattr(pilot, "CONTROL_SCRIPT") else (pilot.AGENT_SCRIPT.parent / "controle.ps1").read_text(encoding="utf-8")
         self.assertIn("Test-ServicesMaj $Actif $avant", controle)
+
+    def test_event_mode_sets_every_account_even_without_a_session(self):
+        # PN15, 24/11 : mode posé PC verrouillé, « notifications coupées pour
+        # 0 compte(s) », et les notifications revenaient à l'ouverture de session.
+        maj = pilot.UPDATES_SCRIPT.read_text(encoding="utf-8")
+        pilote = pilot.AGENT_SCRIPT.read_text(encoding="utf-8")
+        controle = pilot.CHECK_SCRIPT.read_text(encoding="utf-8")
+        comptes = maj.split("function Get-Comptes", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("ProfileList", maj)
+        self.assertIn("NTUSER.DAT", comptes)
+        ruche = maj.split("function Invoke-Ruche", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("reg load", ruche)
+        self.assertIn("reg unload", ruche.split("finally", 1)[1])
+        # Même chargement pour relire : le contrôle ne se limite plus aux sessions ouvertes.
+        self.assertEqual(ruche.split("\n}\n", 1)[0], controle.split("function Invoke-Ruche", 1)[1].split("\n}\n", 1)[0])
+        notifications = pilote.split("'notifications' {", 1)[1].split("'conseils' {", 1)[0]
+        self.assertIn("Set-Notifications $Avant $sid", notifications)
+        self.assertNotIn("HKEY_USERS", pilote.split("function Set-Partie", 1)[1].split("function Read-Evenement", 1)[0])
+        # La relance règle les comptes manquants et prolonge la pause.
+        complement = maj.split("function Add-Complement", 1)[1]
+        self.assertIn("$connus -notcontains $_", complement)
+        self.assertIn("pause prolongée", complement)
+        self.assertNotIn("Get-Ferme", controle)
 
     def test_wallpaper_stops_when_the_survey_is_not_posed(self):
         mesh = FakeMesh({"releve": [{"ok": False, "detail": "accès refusé"}]})

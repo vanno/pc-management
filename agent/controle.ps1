@@ -64,17 +64,29 @@ function Get-Nom([string]$Sid) {
     try { ((New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { $Sid }
 }
 
-# Les comptes à relire : à l'activation, ceux dont la ruche est chargée (ceux
-# que pilote.ps1 a réglés) ; au retour, ceux de l'état d'avant.
-function Get-Ruches([bool]$Actif, $Avant) {
-    if (-not $Actif) { return @($Avant.PSObject.Properties | Where-Object { $_ } | ForEach-Object { $_.Name }) }
-    @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { $_.PSChildName })
+# Les comptes à relire : ceux que pilote.ps1 a réglés, gardés dans l'état
+# d'avant, session ouverte ou non.
+function Get-Ruches($Avant) {
+    @(@($Avant.PSObject.Properties) | Where-Object { $_ } | ForEach-Object { $_.Name })
 }
 
-# pilote.ps1 ne rend pas le réglage d'un compte dont la session s'est fermée.
-function Get-Ferme([string]$Sid) {
-    if (Test-Path "Registry::HKEY_USERS\$Sid") { return $null }
-    [pscustomobject]@{ ok = $false; texte = "$(Get-Nom $Sid) : session fermée pendant l'événement, réglage pas rendu" }
+# Lance $Bloc sur la ruche du compte : celle de sa session, ou NTUSER.DAT
+# chargé le temps de la lecture (la même que dans pilote.ps1).
+$cleProfils = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+function Invoke-Ruche([string]$Sid, [scriptblock]$Bloc) {
+    # Noms à part : $Bloc voit les variables de cette fonction.
+    if (Test-Path "Registry::HKEY_USERS\$Sid") { return & $Bloc "Registry::HKEY_USERS\$Sid" }
+    $ruchePN = [string](Get-ItemProperty "$cleProfils\$Sid" -ErrorAction SilentlyContinue).ProfileImagePath
+    if (-not $ruchePN -or -not (Test-Path (Join-Path $ruchePN 'NTUSER.DAT'))) { return }
+    $ruchePN = Join-Path $ruchePN 'NTUSER.DAT'
+    $cleRuchePN = 'PNEV_' + ($Sid -replace '-', '_')
+    & cmd.exe /c "reg load `"HKU\$cleRuchePN`" `"$ruchePN`" >nul 2>&1"
+    if ($LASTEXITCODE) { return }
+    try { & $Bloc "Registry::HKEY_USERS\$cleRuchePN" }
+    finally {
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+        & cmd.exe /c "reg unload `"HKU\$cleRuchePN`" >nul 2>&1"
+    }
 }
 
 # Les sessions ouvertes (propriétaires d'explorer.exe), et le fichier de bilan dans leur profil.
@@ -255,18 +267,15 @@ function Test-Veille([bool]$Actif, $Avant) {
 
 function Test-Notifications([bool]$Actif, $Avant) {
     $sonde = Invoke-Sonde
-    $etats = foreach ($sid in (Get-Ruches $Actif $Avant.toasts)) {
-        $h = "Registry::HKEY_USERS\$sid"
-        $t = Get-Valeur "$h\$cleToast" 'ToastEnabled'
-        $g = Get-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'
-        if ($Actif) { $ecrit = ($t -eq 0 -and $g -eq 0); $coupees = $true }
+    $etats = foreach ($sid in (Get-Ruches $Avant.toasts)) {
+        $lu = Invoke-Ruche $sid { param($h) [pscustomobject]@{ t = (Get-Valeur "$h\$cleToast" 'ToastEnabled'); g = (Get-Valeur "$h\$cleNotif" 'NOC_GLOBAL_SETTING_TOASTS_ENABLED') } }
+        $nom = Get-Nom $sid
+        if (-not $lu) { [pscustomobject]@{ ok = $null; texte = "$nom : profil illisible" }; continue }
+        if ($Actif) { $ecrit = ($lu.t -eq 0 -and $lu.g -eq 0); $coupees = $true }
         else {
-            $f = Get-Ferme $sid
-            if ($f) { $f; continue }
-            $ecrit = (Test-Egal $t $Avant.toasts.$sid) -and (Test-Egal $g $Avant.global.$sid)
+            $ecrit = (Test-Egal $lu.t $Avant.toasts.$sid) -and (Test-Egal $lu.g $Avant.global.$sid)
             $coupees = ($Avant.toasts.$sid -eq 0)
         }
-        $nom = Get-Nom $sid
         $s = [string]$sonde.bilans[$sid].notifications
         if (-not $ecrit) { [pscustomobject]@{ ok = $false; texte = "$nom : réglage pas écrit" } }
         elseif ($sonde.sessions -notcontains $sid) { [pscustomobject]@{ ok = $true; texte = "$nom : réglé, appliqué à sa prochaine session" } }
@@ -279,25 +288,28 @@ function Test-Notifications([bool]$Actif, $Avant) {
         elseif ($coupees) { [pscustomobject]@{ ok = $true; texte = "$nom : coupées, relu par Windows" } }
         else { [pscustomobject]@{ ok = $true; texte = "$nom : rendues, relu par Windows" } }
     }
-    Add-Comptes 'Notifications' $etats 'aucun compte ouvert, rien n''a été réglé' $Actif
+    Add-Comptes 'Notifications' $etats 'aucun compte sur le poste, rien n''a été réglé' $Actif
 }
 
 function Test-Conseils([bool]$Actif, $Avant) {
-    $etats = foreach ($sid in (Get-Ruches $Actif $Avant.conseils)) {
-        $h = "Registry::HKEY_USERS\$sid"
-        if (-not $Actif) { $f = Get-Ferme $sid; if ($f) { $f; continue } }
-        $ko = @()
-        foreach ($n in $valeursConseils) {
-            $v = Get-Valeur "$h\$cleCdm" $n
-            if (($Actif -and $v -ne 0) -or (-not $Actif -and -not (Test-Egal $v $Avant.conseils.$sid.$n))) { $ko += $n }
+    $etats = foreach ($sid in (Get-Ruches $Avant.conseils)) {
+        $ko = Invoke-Ruche $sid {
+            param($h)
+            $k = @()
+            foreach ($n in $valeursConseils) {
+                $v = Get-Valeur "$h\$cleCdm" $n
+                if (($Actif -and $v -ne 0) -or (-not $Actif -and -not (Test-Egal $v $Avant.conseils.$sid.$n))) { $k += $n }
+            }
+            $v = Get-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled'
+            if (($Actif -and $v -ne 0) -or (-not $Actif -and -not (Test-Egal $v $Avant.conseils.$sid.scoobe))) { $k += 'ScoobeSystemSettingEnabled' }
+            [pscustomobject]@{ ko = @($k) }
         }
-        $v = Get-Valeur "$h\$cleScoobe" 'ScoobeSystemSettingEnabled'
-        if (($Actif -and $v -ne 0) -or (-not $Actif -and -not (Test-Egal $v $Avant.conseils.$sid.scoobe))) { $ko += 'ScoobeSystemSettingEnabled' }
         $nom = Get-Nom $sid
-        if ($ko.Count) { [pscustomobject]@{ ok = $false; texte = "$nom : pas écrit ($($ko -join ', '))" } }
+        if (-not $ko) { [pscustomobject]@{ ok = $null; texte = "$nom : profil illisible" } }
+        elseif (@($ko.ko).Count) { [pscustomobject]@{ ok = $false; texte = "$nom : pas écrit ($(@($ko.ko) -join ', '))" } }
         else { [pscustomobject]@{ ok = $true; texte = "$nom : relu dans le registre" } }
     }
-    Add-Comptes 'Conseils Windows' $etats 'aucun compte ouvert, rien n''a été réglé' $Actif
+    Add-Comptes 'Conseils Windows' $etats 'aucun compte sur le poste, rien n''a été réglé' $Actif
 }
 
 # Le fond d'état est redessiné dans chaque session : « MODE ÉVÉNEMENT » sur fond noir pendant l'événement.
