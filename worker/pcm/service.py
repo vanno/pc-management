@@ -49,6 +49,11 @@ SOURCE = "pc-management"
 RESULT_MAX = 4000
 # Un poste qui décroche et revient dans ce délai n'est pas relevé une seconde fois.
 BOOT_GAP = timedelta(hours=2)
+# La sortie manuelle du mode événement (agent/sortie.ps1) : son journal relu
+# sur chaque PC en ligne toutes les 30 minutes, au plus 4 PC par battement ;
+# aussitôt quand MeshCentral revient ou qu'un PC apparaît en ligne.
+EXIT_READ_GAP = timedelta(minutes=30)
+EXIT_READS_PER_TICK = 4
 
 ACTIONS = ("inventaire", "logiciels", "alimentation", "reseau", "mode_evenement", "supervision", "envoi", "nettoyage", "diagnostic", "fond", "vignette", "message", "mot_de_passe", "desinstallation")
 
@@ -137,6 +142,8 @@ class Service:
         self.tool: dict = {"actions": list(ACTIONS)}
         self._version_at: datetime | None = None
         self._plan_failed: dict[str, datetime] = {}
+        self._exit_read_at: dict[str, datetime] = {}
+        self._exit_online: set[str] = set()
         self._repose_failed: dict[str, datetime] = {}
         # Les postes en ligne au battement précédent (None au démarrage du
         # service : un redémarrage du relais ne fait pas relever tout le parc).
@@ -163,7 +170,7 @@ class Service:
             except Exception as inner:  # le battement en échec est déjà dit par serve()
                 self.log(f"battement sans MeshCentral en échec : {inner}")
             raise
-        self.tool.pop("mesh_error", None)
+        recovered = self.tool.pop("mesh_error", None) is not None
         by_tag = {inv.asset_tag_for(d.name, self.mapping).upper(): d for d in devices}
         mesh_url = os.environ.get("MESHCTRL_URL")
         seen = [
@@ -174,6 +181,7 @@ class Service:
         self._maintenance(by_tag)
         self._on_boot(by_tag)
         self._repose(by_tag)
+        self._local_exits(by_tag, recovered)
         self.tool["nas"] = self._nas_state()
         extra = {"tool": self.tool} if self.tool else {}
         tasks = self.avd.heartbeat(SOURCE, seen, limit=self.concurrency, **extra)
@@ -354,6 +362,44 @@ class Service:
                 continue
             self.store.set_last_run(name, now)
             self.log(f"repose {action} ({version}) : {res.get('requested', 0)} poste(s), {res.get('busy', 0)} déjà occupé(s)")
+
+    def _local_exits(self, by_tag: dict[str, Device], recovered: bool = False) -> None:
+        """Les sorties du mode événement faites sur le PC (icône du Bureau),
+        relues dans leur journal et remontées à AVDiagram, qui les montre dans
+        Parc › Postes. Un PC en mode événement sans l'icône (mode posé avant
+        elle, ou pose en échec) la reçoit au passage."""
+        if not hasattr(self.avd, "report_exit"):
+            return
+        now = self.clock()
+        online = {tag for tag, d in by_tag.items() if d.online}
+        fresh, self._exit_online = online - self._exit_online, online
+        urgent = sorted(online if recovered else fresh)
+        due = urgent + sorted(
+            (t for t in online if t not in urgent and now - self._exit_read_at.get(t, datetime.min.replace(tzinfo=now.tzinfo)) >= EXIT_READ_GAP),
+            key=lambda t: self._exit_read_at.get(t, datetime.min.replace(tzinfo=now.tzinfo)),
+        )
+        for tag in due[:EXIT_READS_PER_TICK]:
+            self._exit_read_at[tag] = now
+            device = by_tag[tag]
+            read = pilot.exit_read(self.mesh, device.id, inv.new_nonce)
+            if not read["ok"]:
+                self.log(f"sortie manuelle {tag} : journal illisible : {read['detail']}")
+                continue
+            if read["evenement"] and not read["pose"]:
+                posed = pilot.exit_pose(self.mesh, device.id, inv.new_nonce, self.pilot_script)
+                self.log(f"sortie manuelle {tag} : {'posée' if posed[0] else 'pas posée'} : {posed[1]}")
+            seen = []
+            for entry in read["sorties"]:
+                try:
+                    self.avd.report_exit(tag, entry)
+                except AvdError as exc:
+                    self.log(f"sortie manuelle {tag} du {entry['le']} pas remontée : {exc}")
+                    continue
+                seen.append(entry["le"])
+                self.log(f"sortie manuelle {tag} du {entry['le']} ({entry['compte'] or 'compte inconnu'}) remontée : {'faite' if entry['ok'] else 'échec'} : {entry['detail']}")
+            if seen and not pilot.exit_ack(self.mesh, device.id, seen, inv.new_nonce):
+                # Relue au prochain passage : AVDiagram ne l'inscrit pas deux fois.
+                self.log(f"sortie manuelle {tag} : remontée pas notée sur le PC")
 
     @contextmanager
     def _pulse(self):
