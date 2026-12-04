@@ -62,6 +62,8 @@ THUMBNAIL_INSTALLER = Path(__file__).resolve().parents[2] / "agent" / "vignette-
 PASSWORD_SCRIPT = Path(__file__).resolve().parents[2] / "agent" / "motdepasse.ps1"
 UNINSTALL_SCRIPT = Path(__file__).resolve().parents[2] / "agent" / "desinstalle.ps1"
 CHECK_SCRIPT = Path(__file__).resolve().parents[2] / "agent" / "controle.ps1"
+# La sortie manuelle du mode événement, posée sur le PC avec le mode.
+EXIT_SCRIPT = Path(__file__).resolve().parents[2] / "agent" / "sortie.ps1"
 # L'envoi à la console régie locale, posé dans le dossier de la sonde.
 CONSOLE_SCRIPT = Path(__file__).resolve().parents[2] / "agent" / "console.ps1"
 CONSOLE_INSTALLER = Path(__file__).resolve().parents[2] / "agent" / "console-pose.ps1"
@@ -292,7 +294,69 @@ def event_mode(
     if ok and reply.get("fond_a_poser"):
         posed = wallpaper(mesh, device_id, reference, {"actif": True}, new_nonce, script=wallpaper_script)
         text = f"{text.rstrip('.')}. État de l'écran posé pour l'événement : {posed[1][:1].lower() + posed[1][1:]}" if posed[0] else f"{text.rstrip('.')}. État de l'écran pas posé : {posed[1]}"
+    if ok and params["actif"]:
+        posed = exit_pose(mesh, device_id, new_nonce, script)
+        text = f"{text.rstrip('.')}. {posed[1]}" if posed[0] else f"{text.rstrip('.')}. Sortie manuelle pas posée : {posed[1]}"
+    elif ok and "Reste actif" not in detail:
+        # Rendu depuis AVDiagram : l'icône de sortie n'a plus lieu d'être.
+        removed = exit_call(mesh, device_id, {"op": "sortie_retire"}, new_nonce)
+        if not removed.get("ok"):
+            text = f"{text.rstrip('.')}. Icône « Sortir du mode événement » pas retirée : {removed.get('detail') or 'pas de réponse'}"
     return ok, text
+
+
+# -- Sortie manuelle du mode événement (agent/sortie.ps1) ---------------------
+
+
+def with_pilote_source(installer: str, script: str | None = None) -> str:
+    """Le script du mode événement (maj.ps1 + pilote.ps1, sans commentaires)
+    en tête de sortie.ps1, dans `$PiloteSource` : le PC le garde pour rendre
+    le mode seul, sans MeshCentral. Ses lignes qui commencent par '@ (le script
+    réseau) fermeraient la chaîne : elles voyagent en ~'@, rendues à la pose."""
+    source = slim(with_updates(script))
+    if re.search(r"^~'@", source, re.M):
+        raise PilotError("pilote.ps1 a une ligne qui commence par ~'@ : elle ne peut pas voyager vers la sortie manuelle.")
+    source = re.sub(r"^'@", "~'@", source, flags=re.M)
+    return f"$PiloteSource = @'\n{source}\n'@\n{installer}"
+
+
+def exit_call(mesh: MeshCtrl, device_id: str, body: dict, new_nonce: Callable[[], str], script: str | None = None) -> dict:
+    """Une op de sortie.ps1 ; une panne devient { ok: False, detail }."""
+    try:
+        return call(mesh, device_id, body, new_nonce, script=script or EXIT_SCRIPT.read_text(encoding="utf-8"))
+    except (MeshError, PilotError) as exc:
+        return {"ok": False, "detail": str(exc)}
+
+
+def exit_pose(mesh: MeshCtrl, device_id: str, new_nonce: Callable[[], str], script: str | None = None) -> tuple[bool, str]:
+    """Pose l'icône « Sortir du mode événement » et ce qu'elle lance."""
+    try:
+        installer = with_pilote_source(EXIT_SCRIPT.read_text(encoding="utf-8"), script)
+    except PilotError as exc:
+        return False, str(exc)
+    reply = exit_call(mesh, device_id, {"op": "sortie_pose"}, new_nonce, script=installer)
+    detail = reply.get("detail") or "pas de réponse"
+    return bool(reply.get("ok")), detail[:1].upper() + detail[1:]
+
+
+def exit_read(mesh: MeshCtrl, device_id: str, new_nonce: Callable[[], str]) -> dict:
+    """{ ok, evenement, pose, sorties } : les sorties faites sur le PC et pas
+    encore remontées à AVDiagram, chacune { le, compte, ok, detail }."""
+    reply = exit_call(mesh, device_id, {"op": "sortie_lue"}, new_nonce)
+    sorties = []
+    for e in reply.get("sorties") or []:
+        if isinstance(e, dict) and isinstance(e.get("le"), str) and e["le"]:
+            sorties.append({
+                "le": e["le"][:40],
+                "compte": str(e.get("compte") or "")[:100],
+                "ok": e.get("ok") is True,
+                "detail": str(e.get("detail") or "")[:1000],
+            })
+    return {"ok": bool(reply.get("ok")), "detail": reply.get("detail") or "", "evenement": reply.get("evenement") is True, "pose": reply.get("pose") is True, "sorties": sorties}
+
+
+def exit_ack(mesh: MeshCtrl, device_id: str, dates: list[str], new_nonce: Callable[[], str]) -> bool:
+    return bool(exit_call(mesh, device_id, {"op": "sortie_vue", "le": dates}, new_nonce).get("ok"))
 
 
 CLEANUP_TIMEOUT = 600

@@ -485,14 +485,73 @@ class CheckTests(unittest.TestCase):
             "evenement": [{"ok": True, "detail": "mode événement actif : veille coupée", "fond_a_poser": True}, {"ok": True, "detail": "mode événement déjà actif"}],
             "releve": [{"ok": True, "detail": "relevé de l'écran posé"}],
             "fond": [{"ok": False, "detail": "fond d'état pas affiché. Session de vannh : échec, accès refusé", "points": []}],
+            "sortie_pose": [{"ok": True, "detail": "sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau"}] * 2,
         })
         ok, text = pilot.event_mode(mesh, "n", {"actif": True}, nonces(), script="'x'", reference="PN09", wallpaper_script="'y'")
         self.assertTrue(ok)
-        self.assertEqual(text, "Mode événement actif : veille coupée. État de l'écran pas posé : Fond d'état pas affiché. Session de vannh : échec, accès refusé")
+        self.assertEqual(text, "Mode événement actif : veille coupée. État de l'écran pas posé : Fond d'état pas affiché. Session de vannh : échec, accès refusé. Sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau")
         self.assertEqual(mesh.calls[2][0]["reference"], "PN09")
-        # Sans `fond_a_poser`, rien d'autre ne part.
-        self.assertEqual(pilot.event_mode(mesh, "n", {"actif": True}, nonces(), script="'x'"), (True, "Mode événement déjà actif"))
-        self.assertEqual(len(mesh.calls), 4)
+        # Sans `fond_a_poser`, seule la sortie manuelle part en plus.
+        self.assertEqual(pilot.event_mode(mesh, "n", {"actif": True}, nonces(), script="'x'"), (True, "Mode événement déjà actif. Sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau"))
+        self.assertEqual([c[0]["op"] for c in mesh.calls], ["evenement", "releve", "fond", "sortie_pose", "evenement", "sortie_pose"])
+
+    def test_local_exit_is_posed_with_the_event_script(self):
+        """L'icône du Bureau rend le mode sans MeshCentral : le PC garde le
+        script du mode (maj.ps1 + pilote.ps1), posé avec lui."""
+        cmd = pilot.build_command({"op": "sortie_pose"}, "ab12", script=pilot.with_pilote_source(pilot.EXIT_SCRIPT.read_text(encoding="utf-8")))
+        # Comme la sonde (22 100 en production) : sous la longueur que l'agent accepte.
+        self.assertLess(len(cmd), pilot.MAX_COMMAND - 1_500)
+        sent = pilot_script(cmd)
+        source = sent.split("$PiloteSource = @'\n", 1)[1].split("\n'@\n", 1)[0]
+        # Rendu à la pose : le même script que celui du mode, lignes '@ comprises.
+        self.assertEqual(re.sub(r"(?m)^~'@", "'@", source), pilot.slim(pilot.with_updates()))
+        self.assertNotRegex(source, r"(?m)^'@")
+        self.assertIn("function Disable-Evenement", source)
+        self.assertIn("function Start-ServicesMaj", source)
+        sortie = pilot.EXIT_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("-replace \"(?m)^~'@\", \"'@\"", sortie)
+        # Une confirmation, « Non » par défaut, avant de lancer la tâche SYSTEM.
+        compte = sortie.split("$scriptCompte = @'", 1)[1].split("\n'@", 1)[0]
+        self.assertLess(compte.index("'YesNo'"), compte.index("schtasks.exe /run /tn 'PointeNoire-Sortie'"))
+        self.assertIn("if ($q -ne 'Yes') { return }", compte)
+        self.assertIn("'Button2'", compte)
+        # Le même retour que « désactiver » depuis AVDiagram, puis le journal.
+        systeme = sortie.split("$scriptSysteme = @'", 1)[1].split("\n'@", 1)[0]
+        self.assertIn("'{\"op\":\"evenement\",\"actif\":false}'", systeme)
+        self.assertLess(systeme.index("journal.json"), systeme.index("schtasks.exe /delete"))
+        # Personne d'autre que SYSTEM et les Administrateurs n'écrit ce que la tâche lance.
+        pose = sortie.split("function Install-Sortie", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("/inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'", pose)
+        self.assertLess(pose.index("icacls.exe $dossier /inheritance:r"), pose.index("'pilote.ps1'"))
+        self.assertIn("(A;;GRGX;;;AU)", pose)
+
+    def test_local_exit_refuses_a_pilote_line_it_cannot_carry(self):
+        with self.assertRaises(pilot.PilotError):
+            pilot.with_pilote_source("x", script="~'@\n")
+
+    def test_event_mode_off_removes_the_local_exit_only_when_fully_off(self):
+        mesh = FakeMesh({
+            "evenement": [
+                {"ok": True, "detail": "veille rendue. Reste actif : notifications"},
+                {"ok": True, "detail": "poste rendu à la normale (actif depuis le 03/12 09:00) : veille rendue"},
+            ],
+            "sortie_retire": [{"ok": False, "detail": "accès refusé"}],
+        })
+        self.assertEqual(pilot.event_mode(mesh, "n", {"actif": False, "parties": ["veille"]}, nonces(), script="'x'"), (True, "Veille rendue. Reste actif : notifications"))
+        ok, text = pilot.event_mode(mesh, "n", {"actif": False}, nonces(), script="'x'")
+        self.assertTrue(ok)
+        self.assertEqual(text, "Poste rendu à la normale (actif depuis le 03/12 09:00) : veille rendue. Icône « Sortir du mode événement » pas retirée : accès refusé")
+        self.assertEqual([c[0]["op"] for c in mesh.calls], ["evenement", "evenement", "sortie_retire"])
+
+    def test_local_exit_journal_is_read_and_cleaned(self):
+        mesh = FakeMesh({"sortie_lue": [{"ok": True, "evenement": False, "pose": False, "sorties": [
+            {"le": "2026-12-03T18:02:11.5+01:00", "compte": "PN15\\regie", "ok": True, "detail": "poste rendu à la normale"},
+            {"le": "", "compte": "x"},
+            "illisible",
+        ]}]})
+        read = pilot.exit_read(mesh, "n", nonces())
+        self.assertEqual(read["sorties"], [{"le": "2026-12-03T18:02:11.5+01:00", "compte": "PN15\\regie", "ok": True, "detail": "poste rendu à la normale"}])
+        self.assertEqual((read["ok"], read["evenement"], read["pose"]), (True, False, False))
 
     def test_event_mode_stops_update_services(self):
         # maj.ps1 voyage devant pilote.ps1 pour le mode événement seulement.

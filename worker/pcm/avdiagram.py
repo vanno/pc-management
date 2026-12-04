@@ -143,6 +143,13 @@ class AvdClient:
         body = {"action": action, "asset_tags": asset_tags, "params": {"actif": True}, "seulement_actifs": True, "attendre": True}
         return self._request("POST", "/api/v1/postes/taches", body)
 
+    def report_exit(self, asset_tag: str, entry: dict) -> dict:
+        """Une sortie du mode événement faite sur le PC (icône du Bureau),
+        relue dans son journal : AVDiagram l'inscrit comme une tâche finie, une
+        seule fois par PC et par date. { recorded }."""
+        body = {"asset_tag": asset_tag, "le": entry["le"], "compte": entry.get("compte") or None, "ok": entry.get("ok") is True, "detail": entry.get("detail") or ""}
+        return self._request("POST", "/api/v1/postes/sorties", body)
+
     def get_envoi(self, envoi_id: str) -> dict:
         """Un script approuvé ou un fichier de la bibliothèque d'envois (0075).
         Le fichier porte une adresse de téléchargement signée."""

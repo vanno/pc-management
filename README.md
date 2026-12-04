@@ -360,6 +360,23 @@ compressé (gzip puis base64) comme les autres scripts.
   active. Installer les logiciels est refusé tant qu'il existe. Relancer un
   mode déjà actif prolonge la pause de Windows Update et règle les comptes
   qui ne l'étaient pas encore.
+- Sortie manuelle du mode événement (`agent/sortie.ps1`), pour un PC que
+  MeshCentral ou le relais ne joignent plus (03/12) : posée par le worker
+  juste après le mode, avec le script du mode lui-même (`maj.ps1` +
+  `pilote.ps1`, dans `$PiloteSource`). Sur le Bureau public, l'icône « Sortir
+  du mode événement » demande confirmation (« Non » par défaut), puis lance la
+  tâche `PointeNoire-Sortie` (SYSTEM, sans déclencheur, que tout compte
+  connecté peut lancer). Elle joue le même retour que la fin du mode depuis
+  AVDiagram : chaque réglage reprend sa valeur d'avant. Le bilan s'affiche, et
+  chaque sortie s'inscrit dans `C:\ProgramData\PointeNoire\sortie\journal.json`
+  (date, compte Windows, réussite, détail). Le dossier n'est inscriptible que
+  par SYSTEM et les Administrateurs : un compte ne peut pas changer ce que la
+  tâche lance. Le worker relit ce journal sur chaque PC en ligne toutes les
+  30 minutes, aussitôt quand MeshCentral revient ou qu'un PC apparaît en
+  ligne, et remonte chaque sortie à AVDiagram (`POST /api/v1/postes/sorties`)
+  qui l'inscrit comme une fin du mode, « Sur le PC (compte) ». Un PC en mode
+  événement sans l'icône la reçoit au passage. La fin du mode depuis
+  AVDiagram retire l'icône et la tâche ; le journal reste.
 - Fond d'état (`agent/fond.ps1`, posé par `agent/fond-pose.ps1`) : sur
   l'écran principal, la référence, les cartes (IP, profil, débit), le mode
   événement partie par partie, le nettoyage, la sonde et les cinq dernières

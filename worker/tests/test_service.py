@@ -39,6 +39,9 @@ class FakeMesh:
         self.woken = []
         self.messages = []
         self.check_points = [{"nom": "Veille", "ok": True, "constat": "jamais"}]
+        self.exit_posed = True
+        self.exit_entries = []
+        self.exit_acked = []
 
     def toast(self, device_id, message, title):
         self.messages.append(("toast", device_id, message, title))
@@ -98,6 +101,15 @@ class FakeMesh:
                 return pnpl_reply(nonce, op="desinstaller", ok=True, detail=f"{params['nom']} désinstallé (Windows Installer)", points=[{"nom": params["nom"], "ok": True, "constat": "retiré de la liste des logiciels de Windows"}])
             if params["op"] == "fond":
                 return pnpl_reply(nonce, op="fond", ok=True, detail="fond d'état posé. Session de vannh : affiché sur 1 écran(s)", points=[])
+            if params["op"] == "sortie_pose":
+                return pnpl_reply(nonce, op="sortie_pose", ok=True, detail="sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau")
+            if params["op"] == "sortie_retire":
+                return pnpl_reply(nonce, op="sortie_retire", ok=True, detail="sortie manuelle retirée")
+            if params["op"] == "sortie_lue":
+                return pnpl_reply(nonce, op="sortie_lue", ok=True, evenement=self.event, pose=self.exit_posed, sorties=[e for e in self.exit_entries if e["le"] not in self.exit_acked])
+            if params["op"] == "sortie_vue":
+                self.exit_acked += params["le"]
+                return pnpl_reply(nonce, op="sortie_vue", ok=True, detail="remontée")
             return pnpl_reply(nonce, op=params["op"], ok=True, detail="mode événement actif")
         if "$env:PNWG_NONCE='" in command:
             nonce = command.split("$env:PNWG_NONCE='", 1)[1].split("'", 1)[0]
@@ -450,9 +462,9 @@ class ServiceTests(unittest.TestCase):
         mesh = FakeMesh([PN01])
         avd = FakeAvd([{**task(action="mode_evenement"), "params": {"actif": True}}])
         self.service(mesh, avd).tick()
-        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["evenement", "controle"])
-        self.assertEqual(mesh.pilot_ops[1], {"op": "controle", "quoi": "evenement", "actif": True})
-        self.assertEqual(avd.finished[0][1:], (True, "Mode événement actif"))
+        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["evenement", "sortie_pose", "controle"])
+        self.assertEqual(mesh.pilot_ops[2], {"op": "controle", "quoi": "evenement", "actif": True})
+        self.assertEqual(avd.finished[0][1:], (True, "Mode événement actif. Sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau"))
         self.assertEqual(avd.controles[0], {"etat": "verifie", "points": [{"nom": "Veille", "ok": True, "constat": "jamais"}]})
 
     def test_event_mode_poses_the_screen_state_when_missing(self):
@@ -461,11 +473,11 @@ class ServiceTests(unittest.TestCase):
         mesh.screen_to_pose = True
         avd = FakeAvd([{**task(action="mode_evenement"), "params": {"actif": True}}])
         self.service(mesh, avd).tick()
-        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["evenement", "releve", "fond", "controle"])
+        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["evenement", "releve", "fond", "sortie_pose", "controle"])
         self.assertEqual((mesh.pilot_ops[2]["actif"], mesh.pilot_ops[2]["reference"]), (True, "PN01"))
         (_, ok, result), = avd.finished
         self.assertTrue(ok)
-        self.assertEqual(result, "Mode événement actif : écran « Mode événement ». État de l'écran posé pour l'événement : fond d'état posé. Session de vannh : affiché sur 1 écran(s)")
+        self.assertEqual(result, "Mode événement actif : écran « Mode événement ». État de l'écran posé pour l'événement : fond d'état posé. Session de vannh : affiché sur 1 écran(s). Sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau")
 
     def test_event_mode_not_applied_in_windows_fails(self):
         mesh = FakeMesh([PN01])
@@ -474,7 +486,7 @@ class ServiceTests(unittest.TestCase):
         self.service(mesh, avd).tick()
         (_, ok, result), = avd.finished
         self.assertFalse(ok)
-        self.assertEqual(result, "Mode événement actif. Pas appliqué dans Windows. Notifications : vannh : réglé, mais Windows affiche encore les notifications")
+        self.assertEqual(result, "Mode événement actif. Sortie manuelle posée : icône « Sortir du mode événement » sur le Bureau. Pas appliqué dans Windows. Notifications : vannh : réglé, mais Windows affiche encore les notifications")
         self.assertEqual(avd.controles[0]["etat"], "pas_applique")
         self.assertIn("contrôle pas_applique", self.logs[-1])
 
@@ -593,6 +605,46 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(mesh.messages, [("toast", "node//pn01", "Pause de 10 minutes", "Régie Pointe Noire")])
         self.assertTrue(avd.finished[0][1])
 
+    def test_local_exit_is_reported_once_then_read_every_30_minutes(self):
+        """Sortie faite sur le PC, relais hors ligne : à son retour, le relais
+        relit le journal du PC, la remonte à AVDiagram et la note vue."""
+        mesh = FakeMesh([PN01])
+        mesh.exit_entries = [{"le": "2026-12-03T18:02:11+01:00", "compte": "PN01\\regie", "ok": True, "detail": "poste rendu à la normale"}]
+        avd = FakeAvd()
+        avd.exits = []
+        avd.report_exit = lambda tag, entry: avd.exits.append((tag, entry)) or {"recorded": True}
+        now = [datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)]
+        svc = self.service(mesh, avd, clock=lambda: now[0])
+        svc.tick()
+        self.assertEqual(avd.exits, [("PN01", mesh.exit_entries[0])])
+        self.assertEqual(mesh.exit_acked, ["2026-12-03T18:02:11+01:00"])
+        self.assertIn("sortie manuelle PN01 du 2026-12-03T18:02:11+01:00 (PN01\\regie) remontée : faite", "\n".join(self.logs))
+        # Pas avant 30 minutes, et rien à remonter deux fois.
+        now[0] += timedelta(minutes=10)
+        svc.tick()
+        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["sortie_lue", "sortie_vue"])
+        now[0] += timedelta(minutes=25)
+        svc.tick()
+        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["sortie_lue", "sortie_vue", "sortie_lue"])
+        self.assertEqual(len(avd.exits), 1)
+
+    def test_local_exit_read_again_when_meshcentral_returns_and_posed_when_missing(self):
+        mesh = FakeMesh([PN01])
+        mesh.event, mesh.exit_posed = True, False
+        avd = FakeAvd()
+        avd.report_exit = lambda tag, entry: {"recorded": True}
+        now = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
+        svc = self.service(mesh, avd, clock=lambda: now)
+        svc.tick()
+        # Mode posé avant l'icône : le relais la pose au passage.
+        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["sortie_lue", "sortie_pose"])
+        mesh.fail = "MeshCentral injoignable"
+        with self.assertRaises(MeshError):
+            svc.tick()
+        mesh.fail, mesh.exit_posed = None, True
+        svc.tick()
+        self.assertEqual([o["op"] for o in mesh.pilot_ops], ["sortie_lue", "sortie_pose", "sortie_lue"])
+
     def test_event_mode_parts(self):
         mesh = FakeMesh([PN01])
         avd = FakeAvd([
@@ -604,8 +656,8 @@ class ServiceTests(unittest.TestCase):
         svc.tick()
         self.assertEqual(mesh.pilot_ops[0]["parties"], ["notifications", "conseils"])
         # Le contrôle relit les mêmes parties ; la tâche refusée ne part pas.
-        self.assertEqual(mesh.pilot_ops[1]["parties"], ["notifications", "conseils"])
-        self.assertEqual(len(mesh.pilot_ops), 2)
+        self.assertEqual(mesh.pilot_ops[2]["parties"], ["notifications", "conseils"])
+        self.assertEqual(len(mesh.pilot_ops), 3)
         self.assertFalse(avd.finished[1][1])
         self.assertIn("parties", avd.finished[1][2])
 
